@@ -235,12 +235,14 @@
     display:flex; align-items:center; gap:2px; border-radius:12px; border:1px solid var(--toolbar-border);
     background: var(--toolbar); color: var(--toolbar-foreground); padding:4px;
     box-shadow: 0 20px 25px -5px rgba(0,0,0,0.25);
+    max-width:calc(100vw - 24px); overflow:hidden;
   }
   .toolbar-btn{
     display:flex; align-items:center; justify-content:center; width:32px; height:32px; border:none;
     background:none; border-radius:8px; color: var(--toolbar-foreground); transition: background .15s ease;
   }
   .toolbar-btn:hover{ background: rgba(255,255,255,0.1); }
+  .toolbar-btn:active, .toolbar-link-btn:active, .icon-btn:active, .newdoc-btn:active{ transform:scale(.97); }
   .toolbar-btn.active{ background: var(--accent); color: var(--accent-foreground); }
   .toolbar-sep{ margin:0 4px; width:1px; height:20px; background: var(--toolbar-border); }
   .toolbar-link-form{ display:flex; align-items:center; gap:4px; padding:0 4px; }
@@ -249,7 +251,8 @@
     outline:none;
   }
   .toolbar-link-input::placeholder{ color: var(--toolbar-muted); }
-  .toolbar-link-btn{ display:flex; align-items:center; justify-content:center; width:28px; height:28px; border:none; border-radius:6px; }
+  .toolbar-link-input.invalid{ box-shadow:0 0 0 2px var(--destructive); border-radius:4px; }
+  .toolbar-link-btn{ display:flex; align-items:center; justify-content:center; width:28px; height:28px; border:none; border-radius:6px; flex-shrink:0; }
   .toolbar-link-apply{ background: var(--accent); color: var(--accent-foreground); }
   .toolbar-link-cancel{ background:none; color: var(--toolbar-foreground); }
   .toolbar-link-cancel:hover{ background: rgba(255,255,255,0.1); }
@@ -267,6 +270,15 @@
   @media (min-width:640px){ .stat-divider{ display:block; } }
   .saved-indicator{ margin-left:auto; display:flex; align-items:center; gap:6px; font-size:12px; color: var(--muted-foreground); }
   .saved-dot{ width:6px; height:6px; border-radius:50%; background: var(--accent); }
+
+  @media (max-width: 480px){
+    .content-wrap{ padding:32px 18px 48px; }
+    #titleInput{ font-size:34px; margin-bottom:20px; }
+    .prose-editor{ font-size:1.1rem; }
+    .toolbar-link-input{ width:min(44vw, 170px); }
+    .stats-inner{ padding-inline:18px; gap:8px 14px; }
+    .saved-indicator{ margin-left:0; width:100%; }
+  }
 
   @media (prefers-reduced-motion: reduce){
     *{ transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
@@ -388,8 +400,8 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
       </button>
     </div>
-    <form id="toolbarLinkForm" class="toolbar-link-form" style="display:none;">
-      <input type="url" id="toolbarLinkInput" class="toolbar-link-input" placeholder="Paste or type a link…" autocomplete="off">
+    <form id="toolbarLinkForm" class="toolbar-link-form" style="display:none;" novalidate>
+      <input type="text" id="toolbarLinkInput" class="toolbar-link-input" placeholder="Paste or type a link…" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Link URL">
       <button type="submit" class="toolbar-link-btn toolbar-link-apply" aria-label="Apply link">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
       </button>
@@ -411,6 +423,8 @@
   const STORAGE_KEY = 'quill-documents';
   const ACTIVE_KEY = 'quill-active-doc';
   const THEME_KEY = 'quill-theme';
+  // Bump this when the welcome document needs to be restored or refreshed.
+  const INTRO_VERSION_KEY = 'gowrite-intro-v2';
 
   function uid(){ return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
   function createDoc(){
@@ -437,11 +451,29 @@
 
   function loadDocuments(){
     let parsed = [];
+    let storedRaw = '';
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) parsed = JSON.parse(raw);
+      storedRaw = localStorage.getItem(STORAGE_KEY) || '';
+      if (storedRaw) parsed = JSON.parse(storedRaw);
     } catch(e) { parsed = []; }
-    if (!parsed.length) parsed = [seedDoc()];
+
+    // Seed the screenshot-matching welcome document for new visitors and for
+    // older installs that only contain an untouched blank document. The version
+    // key intentionally makes this migration run once for installs that already
+    // received the earlier welcome-content patch. Once a visitor has intentionally
+    // created or cleared documents, leave their content alone.
+    const isBlank = (doc) => {
+      const probe = document.createElement('div');
+      probe.innerHTML = doc && doc.content || '';
+      return !(probe.textContent || '').trim();
+    };
+    const shouldShowIntro = !storedRaw || !parsed.length || (
+      parsed.length === 1 && isBlank(parsed[0]) && !localStorage.getItem(INTRO_VERSION_KEY)
+    );
+    if (shouldShowIntro) {
+      parsed = [seedDoc()];
+      try { localStorage.setItem(INTRO_VERSION_KEY, '1'); } catch(e) {}
+    }
     docs = parsed;
     const storedActive = localStorage.getItem(ACTIVE_KEY);
     activeId = (storedActive && parsed.some(d => d.id === storedActive)) ? storedActive : parsed[0].id;
@@ -756,16 +788,55 @@
   // Floating toolbar
   // ============================================================
   let isSelecting = false;
+  let isLinkFormOpen = false;
   let savedLinkRange = null;
   const toolbar = $('floatingToolbar');
   const linkForm = $('toolbarLinkForm');
   const linkBtnsRow = $('toolbarButtons');
 
   function hideToolbar(){
+    isLinkFormOpen = false;
     toolbar.classList.remove('show');
     linkForm.style.display = 'none';
     linkBtnsRow.style.display = 'flex';
     $('toolbarLinkInput').value = '';
+  }
+  function selectionIsInEditor(sel){
+    return !!(sel && sel.rangeCount > 0 && !sel.isCollapsed && editor.contains(sel.anchorNode) && editor.contains(sel.focusNode));
+  }
+  function captureSelection(){
+    const sel = window.getSelection();
+    if (!selectionIsInEditor(sel)) return false;
+    savedLinkRange = sel.getRangeAt(0).cloneRange();
+    return true;
+  }
+  function restoreSelection(range){
+    if (!range || !editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return false;
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return true;
+  }
+  function linkAtRange(range){
+    let node = range && range.commonAncestorContainer;
+    if (node && node.nodeType !== Node.ELEMENT_NODE) node = node.parentElement;
+    while (node && node !== editor) {
+      if (node.tagName === 'A') return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
+  function normalizeHref(raw){
+    const value = raw.trim();
+    if (!value) return null;
+    const candidate = /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`;
+    try {
+      const parsed = new URL(candidate, window.location.href);
+      if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) return null;
+      return parsed.href;
+    } catch (err) {
+      return null;
+    }
   }
 
   function readActiveStates(){
@@ -812,9 +883,11 @@
   }
 
   document.addEventListener('selectionchange', () => {
-    if (isSelecting) return;
+    // Focusing or typing in the URL input can change the document selection.
+    // While the link form is open, keep the toolbar alive and preserve the saved range.
+    if (isSelecting || isLinkFormOpen) return;
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) hideToolbar();
+    if (!selectionIsInEditor(sel)) hideToolbar();
   });
   editor.addEventListener('mousedown', () => { isSelecting = true; hideToolbar(); });
   editor.addEventListener('mouseup', () => { isSelecting = false; requestAnimationFrame(updateToolbar); });
@@ -823,6 +896,10 @@
   });
 
   toolbar.addEventListener('mousedown', (e) => e.preventDefault());
+  $('toolbarLinkBtn').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    captureSelection();
+  });
 
   linkBtnsRow.querySelectorAll('.toolbar-btn[data-cmd]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -841,64 +918,100 @@
   });
 
   $('toolbarLinkBtn').addEventListener('click', () => {
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0) {
-      savedLinkRange = sel.getRangeAt(0).cloneRange();
-      console.log('[GoWrite link] saved range on button click, text:', savedLinkRange.toString());
-    } else {
-      console.warn('[GoWrite link] no active selection when link button was clicked');
+    if (!savedLinkRange) captureSelection();
+    if (!savedLinkRange) {
+      hideToolbar();
+      return;
     }
+    isLinkFormOpen = true;
     linkBtnsRow.style.display = 'none';
     linkForm.style.display = 'flex';
-    $('toolbarLinkInput').focus();
+    const existingLink = linkAtRange(savedLinkRange);
+    const input = $('toolbarLinkInput');
+    input.value = existingLink ? existingLink.getAttribute('href') || '' : '';
+    input.classList.remove('invalid');
+    input.removeAttribute('aria-invalid');
+    input.focus();
+    input.select();
   });
   $('toolbarLinkCancel').addEventListener('click', () => {
+    isLinkFormOpen = false;
     linkForm.style.display = 'none';
     linkBtnsRow.style.display = 'flex';
     $('toolbarLinkInput').value = '';
     savedLinkRange = null;
   });
+  $('toolbarLinkInput').addEventListener('input', (e) => {
+    e.target.classList.remove('invalid');
+    e.target.removeAttribute('aria-invalid');
+  });
   $('toolbarLinkInput').addEventListener('keydown', (e) => {
     if (e.key === 'Escape') $('toolbarLinkCancel').click();
   });
   function wrapRangeInLink(range, href){
+    if (!restoreSelection(range)) return false;
+    const before = new Set(editor.querySelectorAll('a'));
+    let applied = false;
+    try {
+      applied = document.execCommand('createLink', false, href);
+    } catch (err) {
+      applied = false;
+    }
+    const created = [...editor.querySelectorAll('a')].filter(a => !before.has(a));
+    if (applied && created.length) {
+      created.forEach(anchor => {
+        anchor.setAttribute('target', '_blank');
+        anchor.setAttribute('rel', 'noopener noreferrer');
+      });
+      return true;
+    }
     const anchor = document.createElement('a');
     anchor.setAttribute('href', href);
     anchor.setAttribute('target', '_blank');
     anchor.setAttribute('rel', 'noopener noreferrer');
     try {
       range.surroundContents(anchor);
-      console.log('[GoWrite link] surroundContents succeeded');
     } catch (err) {
-      console.log('[GoWrite link] surroundContents failed, falling back:', err.message);
       try {
         const contents = range.extractContents();
         anchor.appendChild(contents);
         range.insertNode(anchor);
-        console.log('[GoWrite link] fallback extractContents/insertNode succeeded');
       } catch (err2) {
-        console.error('[GoWrite link] fallback also failed:', err2);
+        return false;
       }
     }
+    return true;
   }
 
   linkForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    const raw = $('toolbarLinkInput').value.trim();
-    if (!raw) return;
-    const href = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-    console.log('[GoWrite link] submit fired, href:', href, 'savedLinkRange:', savedLinkRange);
-    editor.focus();
-    if (savedLinkRange) {
-      console.log('[GoWrite link] range text was:', savedLinkRange.toString());
-      wrapRangeInLink(savedLinkRange, href);
-    } else {
-      console.warn('[GoWrite link] savedLinkRange was null/empty — nothing to link');
+    const input = $('toolbarLinkInput');
+    const href = normalizeHref(input.value);
+    if (!href) {
+      input.classList.add('invalid');
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return;
+    }
+    const range = savedLinkRange;
+    if (range && wrapRangeInLink(range, href)) {
+      editor.focus();
+      emitChange();
     }
     savedLinkRange = null;
-    emitChange();
     hideToolbar();
   });
+
+  // Give icon-only controls native hover text as well as accessible names.
+  document.querySelectorAll('button[aria-label]').forEach(button => {
+    if (!button.getAttribute('title')) button.setAttribute('title', button.getAttribute('aria-label'));
+  });
+  window.addEventListener('resize', () => {
+    if (toolbar.classList.contains('show')) updateToolbar();
+  });
+  window.addEventListener('scroll', () => {
+    if (toolbar.classList.contains('show')) updateToolbar();
+  }, { passive: true });
 
   // ============================================================
   // Init
